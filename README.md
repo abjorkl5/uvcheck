@@ -257,3 +257,7 @@ the same command interface and behavior.
 
 The command-line interface is the contract, so the implementation can be
 rewritten in Rust later without changing `.uvcheck`.
+
+For a single command, an unprefixed command runs through `uv run`. Explicit
+`uv run COMMAND`, `uvx COMMAND`, and `uv tool run COMMAND` launchers are
+accepted and run as written, without adding an extra `uv run` layer.

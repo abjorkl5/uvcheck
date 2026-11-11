@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +91,78 @@ fn no_arguments_runs_shorthand_configured_commands_through_uv_run() {
     assert!(stdout.contains("shorthand configured check"));
 
     fs::remove_file(config_file).expect("failed to remove test configuration");
+}
+
+#[test]
+fn direct_uvx_command_runs_as_written() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    let fake_bin = temporary_path("bin");
+    fs::create_dir(&fake_bin).expect("failed to create fake binary directory");
+    let fake_uvx = fake_bin.join("uvx");
+    fs::write(&fake_uvx, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        .expect("failed to write fake uvx executable");
+    let mut permissions = fs::metadata(&fake_uvx)
+        .expect("failed to inspect fake uvx executable")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_uvx, permissions).expect("failed to make fake uvx executable");
+
+    let path = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let completed = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .args(["uvx", "basedpyright"])
+        .env("UVCHECK_STATE_FILE", &state_file)
+        .env("UVCHECK_CONFIG_FILE", &config_file)
+        .env("PATH", path)
+        .output()
+        .expect("failed to run uvcheck");
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert!(completed.status.success());
+    assert!(stdout.contains("+ uvx basedpyright"));
+    assert!(stdout.contains("basedpyright\n"));
+
+    fs::remove_dir_all(fake_bin).expect("failed to remove fake binary directory");
+}
+
+#[test]
+fn direct_uv_run_command_does_not_add_another_uv_run() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    let fake_bin = temporary_path("bin");
+    fs::create_dir(&fake_bin).expect("failed to create fake binary directory");
+    let fake_uv = fake_bin.join("uv");
+    fs::write(&fake_uv, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        .expect("failed to write fake uv executable");
+    let mut permissions = fs::metadata(&fake_uv)
+        .expect("failed to inspect fake uv executable")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&fake_uv, permissions).expect("failed to make fake uv executable");
+
+    let path = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let completed = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .args(["uv", "run", "ruff", "check"])
+        .env("UVCHECK_STATE_FILE", &state_file)
+        .env("UVCHECK_CONFIG_FILE", &config_file)
+        .env("PATH", path)
+        .output()
+        .expect("failed to run uvcheck");
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert!(completed.status.success());
+    assert!(stdout.contains("+ uv run ruff check"));
+    assert!(stdout.contains("run\nruff\ncheck\n"));
+
+    fs::remove_dir_all(fake_bin).expect("failed to remove fake binary directory");
 }
 
 #[test]

@@ -51,6 +51,16 @@ fn split_runner(command: &[String]) -> Option<(&'static [&'static str], usize)> 
     None
 }
 
+fn cli_command(command: &[String]) -> (Vec<String>, Vec<String>) {
+    if let Some((runner, runner_length)) = split_runner(command) {
+        return (
+            runner.iter().map(|part| part.to_string()).collect(),
+            command[runner_length..].to_vec(),
+        );
+    }
+    (vec!["uv".to_string(), "run".to_string()], command.to_vec())
+}
+
 impl State {
     fn parse(contents: &str) -> io::Result<Self> {
         let mut values = contents.split_whitespace();
@@ -826,19 +836,26 @@ fn main() -> ExitCode {
         [argument] if argument == "--init" => init_config().map(|()| 0),
         [argument] if argument == "--start" => start_session().map(|()| 0),
         [argument] if argument == "--stop" => stop_session(),
-        command if junit_xml_output => run_xml(
-            &["uv".to_string(), "run".to_string()],
-            command,
-            junit_xml_path.as_deref().unwrap(),
-            json_output,
-        ),
+        command if junit_xml_output => {
+            let (runner, command) = cli_command(command);
+            run_xml(
+                &runner,
+                &command,
+                junit_xml_path.as_deref().unwrap(),
+                json_output,
+            )
+        }
         command if json_output => {
-            run_json(&["uv".to_string(), "run".to_string()], command).map(|(returncode, report)| {
+            let (runner, command) = cli_command(command);
+            run_json(&runner, &command).map(|(returncode, report)| {
                 println!("{report}");
                 returncode
             })
         }
-        command => run(&["uv".to_string(), "run".to_string()], command),
+        command => {
+            let (runner, command) = cli_command(command);
+            run(&runner, &command)
+        }
     };
 
     match result {

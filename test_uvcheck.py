@@ -78,6 +78,34 @@ class UvcheckTest(unittest.TestCase):
         self.assertEqual(report["status"], "FAIL")
         self.assertEqual(report["exit_code"], 3)
 
+    def test_direct_uvx_command_runs_as_written(self) -> None:
+        fake_bin = self.config_file.parent / "bin"
+        fake_bin.mkdir()
+        fake_uvx = fake_bin / "uvx"
+        fake_uvx.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+        fake_uvx.chmod(0o755)
+        self.environment["PATH"] = f"{fake_bin}{os.pathsep}{os.environ['PATH']}"
+
+        result = self.run_uvcheck("uvx", "basedpyright")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("+ uvx basedpyright", result.stdout)
+        self.assertIn("basedpyright\n", result.stdout)
+
+    def test_direct_uv_run_command_does_not_add_another_uv_run(self) -> None:
+        fake_bin = self.config_file.parent / "bin"
+        fake_bin.mkdir()
+        fake_uv = fake_bin / "uv"
+        fake_uv.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+        fake_uv.chmod(0o755)
+        self.environment["PATH"] = f"{fake_bin}{os.pathsep}{os.environ['PATH']}"
+
+        result = self.run_uvcheck("uv", "run", "ruff", "check")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("+ uv run ruff check", result.stdout)
+        self.assertIn("run\nruff\ncheck\n", result.stdout)
+
     def test_json_configured_report_includes_command_results_and_summary(self) -> None:
         self.config_file.write_text("python -c 'print(\"configured\")'\n", encoding="utf-8")
 

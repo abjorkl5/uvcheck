@@ -137,6 +137,16 @@ def default_commands() -> list[tuple[list[str], list[str]]]:
     return [(DEFAULT_RUNNER, command.copy()) for command in DEFAULT_COMMANDS]
 
 
+def cli_command(arguments: Sequence[str]) -> tuple[list[str], Sequence[str]]:
+    explicit_runner = next(
+        (candidate for candidate in CONFIG_RUNNERS if arguments[: len(candidate)] == candidate),
+        None,
+    )
+    if explicit_runner is None:
+        return DEFAULT_RUNNER, arguments
+    return explicit_runner, arguments[len(explicit_runner) :]
+
+
 def default_config() -> str:
     return (
         "# Formatting\n"
@@ -504,8 +514,9 @@ def main() -> int:
         return start_session()
     if arguments == ["--stop"]:
         return stop_session()
+    runner, command = cli_command(arguments)
     xml_timestamp = junit_timestamp() if xml_path is not None else None
-    returncode, result = run(arguments, json_output=json_output, xml_output=xml_path is not None)
+    returncode, result = run(command, runner, json_output=json_output, xml_output=xml_path is not None)
     if xml_path is not None and result is not None:
         assert xml_timestamp is not None
         if write_junit_xml(xml_path, [result], xml_timestamp) != 0:
