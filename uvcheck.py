@@ -399,7 +399,7 @@ def clear_progress_line() -> None:
         print()
 
 
-def print_test_summary(stdout: str, stderr: str, returncode: int, is_pytest: bool) -> None:
+def print_test_summary(stdout: str | None, stderr: str | None, returncode: int, is_pytest: bool) -> None:
     output = f"{stdout}\n{stderr}"
     if is_pytest:
         test_summary = re.search(r"^\d+ \w[\w, ]* in [\d.]+s$", output, re.MULTILINE)
@@ -432,6 +432,7 @@ def run(
     is_unittest = is_unittest_command(command)
     is_pytest = is_pytest_command(command)
     is_tracked = is_unittest or is_pytest
+    progress_started = False
     environment = os.environ | {"NO_COLOR": "1"}
     if not json_output:
         print(f"+ {shlex.join(runner)} {shlex.join(command)}", flush=True)
@@ -444,7 +445,7 @@ def run(
         stdout, stderr, returncode, progress_started = run_with_progress(command, runner, environment, progress_stream)
     else:
         completed = subprocess.run([*runner, *command], check=False, env=environment)
-        returncode = completed.returncode
+        stdout, stderr, returncode = None, None, completed.returncode
 
     elapsed = time.perf_counter() - started
     status: Status = "PASS" if returncode == 0 else "FAIL"

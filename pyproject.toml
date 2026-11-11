@@ -34,3 +34,8 @@ extend-select = [
     "W",    # pycodestyle warnings: catches whitespace issues
     "RUF",  # Ruff-specific checks: useful correctness and maintainability checks
 ]
+
+[tool.basedpyright]
+typeCheckingMode = "standard"
+reportDeprecated = true
+exclude = ["dist"]
