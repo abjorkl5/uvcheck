@@ -18,6 +18,8 @@ const HELP: &str = r"Usage:
     uvcheck --json --junit-xml PATH [COMMAND [ARGUMENT ...]]
     uvcheck COMMAND [ARGUMENT ...]
 
+Run configured project checks through uv, or run a command and report its result.
+
 Options:
     --help, -h  Show this help message
     --init      Create the configuration file
