@@ -2,6 +2,8 @@
 
 `uvcheck` is a small project wrapper for running checks through [uv](https://docs.astral.sh/uv).
 
+![uvcheck logo](./assets/uvcheck.png)
+
 ## Installation
 
 From the repository root, choose either implementation. Both provide the
