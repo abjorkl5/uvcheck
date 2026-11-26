@@ -41,6 +41,7 @@ Usage:
   uvcheck
   uvcheck --quiet [COMMAND [ARGUMENT ...]]
   uvcheck --quiet -x [COMMAND [ARGUMENT ...]]
+  uvcheck --progress [COMMAND [ARGUMENT ...]]
   uvcheck --json [COMMAND [ARGUMENT ...]]
   uvcheck --json --junit-xml PATH [COMMAND [ARGUMENT ...]]
   uvcheck COMMAND [ARGUMENT ...]
@@ -50,6 +51,7 @@ Run configured project checks through uv, or run a command and report its result
 Options:
   --help, -h  Show this help message
   --quiet, -q  Hide successful command output; show it on failure
+  --progress  Show total progress and the current check
   -x  Print the command even in quiet mode
   --init      Create the configuration file
   --start     Start a shared check session
@@ -111,6 +113,7 @@ def stop_session(
     *,
     json_output: bool = False,
     commands: list[dict[str, object]] | None = None,
+    show_summary: bool = True,
 ) -> int:
     try:
         with STATE_FILE.open(encoding="utf-8") as state_file:
@@ -137,7 +140,7 @@ def stop_session(
         if commands is not None:
             report["commands"] = commands
         print(json.dumps(report))
-    else:
+    elif show_summary:
         colored_status = colorize_status(status)
         print(f"\n{colored_status} ({passed} PASS, {failed} FAIL) in {elapsed:.2f}s")
     return 0 if failed == 0 else 1
@@ -253,6 +256,7 @@ def run_all(
     quiet: bool = False,
     show_command: bool = False,
     xml_path: Path | None = None,
+    progress: bool = False,
 ) -> int:
     has_explicit_config = "UVCHECK_CONFIG_FILE" in os.environ
     try:
@@ -303,6 +307,11 @@ def run_all(
             commands.append((runner, command[command_start:], label))
             label = None
 
+    if progress:
+        start_session()
+        run_progress(commands)
+        return stop_session(show_summary=False)
+
     xml_timestamp = junit_timestamp() if xml_path is not None else None
     start_session()
     results = []
@@ -324,6 +333,46 @@ def run_all(
         if write_junit_xml(xml_path, results, xml_timestamp) != 0:
             return 2
     return status
+
+
+def run_progress(commands: Sequence[tuple[Sequence[str], Sequence[str], str | None]]) -> int:
+    total = len(commands)
+    passed = 0
+    failed = False
+    tty = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    started = time.perf_counter()
+
+    def display(completed: int, name: str = "", *, final: bool = False) -> None:
+        filled = completed * 20 // total if total else 20
+        bar = f"[{'█' * filled}{'-' * (20 - filled)}]"
+        status = "FAIL" if failed else "PASS"
+        if tty and "NO_COLOR" not in os.environ:
+            bar = f"\033[{31 if failed else 32}m{bar}\033[0m"
+        prefix = "\r\033[2K" if tty else ""
+        count_text = f" {passed}/{total}" if final else ""
+        suffix = f" passed in {time.perf_counter() - started:.2f}s" if final else f" {name}" if name else ""
+        print(f"{prefix}{status} {bar}{count_text}{suffix}", end="\n" if not tty or final else "", flush=True)
+
+    last_returncode = 0
+    for index, (runner, command, label) in enumerate(commands):
+        display(index, f"{label} check" if label else " ".join(command))
+        returncode, result = run(command, runner, json_output=True)
+        assert result is not None
+        if returncode:
+            failed = True
+            if tty:
+                print("\r\033[2K", end="")
+            print(f"+ {shlex.join(runner)} {shlex.join(command)}", flush=True)
+            for key, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+                output = result[key]
+                assert isinstance(output, str)
+                if output:
+                    print(output, end="" if output.endswith("\n") else "\n", file=stream, flush=True)
+        else:
+            passed += 1
+        last_returncode = returncode
+    display(total, final=True)
+    return last_returncode
 
 
 PROGRESS_CHARS = b".FEsxXpr"
@@ -543,14 +592,21 @@ def main() -> int:
     json_output = False
     quiet = "UVCHECK_QUIET" in os.environ
     show_command = False
-    while arguments[:1] and arguments[0] in ("--json", "--quiet", "-q", "-x"):
+    explicit_progress = False
+    while arguments[:1] and arguments[0] in ("--json", "--quiet", "-q", "-x", "--progress"):
         option = arguments.pop(0)
         if option == "--json":
             json_output = True
         elif option == "-x":
             show_command = True
+        elif option == "--progress":
+            explicit_progress = True
         else:
             quiet = True
+    if explicit_progress and (json_output or show_command):
+        print("uvcheck: --progress cannot be combined with --json or -x", file=sys.stderr)
+        return 2
+    progress = (explicit_progress or "UVCHECK_PROGRESS" in os.environ) and not (json_output or show_command)
     xml_path = None
     if arguments[:1] == ["--junit-xml"]:
         if len(arguments) < 2:
@@ -567,6 +623,7 @@ def main() -> int:
             quiet=quiet,
             show_command=show_command,
             xml_path=xml_path,
+            progress=progress,
         )
     if arguments in (["--help"], ["-h"]):
         print(HELP, end="")
@@ -578,6 +635,8 @@ def main() -> int:
     if arguments == ["--stop"]:
         return stop_session()
     runner, command = cli_command(arguments)
+    if progress:
+        return run_progress([(runner, command, None)])
     xml_timestamp = junit_timestamp() if xml_path is not None else None
     returncode, result = run(
         command,

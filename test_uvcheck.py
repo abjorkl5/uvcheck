@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import pty
 import subprocess
 import tempfile
 import unittest
@@ -25,6 +27,7 @@ class UvcheckTest(unittest.TestCase):
             "UVCHECK_STATE_FILE": str(self.state_file),
         }
         self.environment.pop("UVCHECK_QUIET", None)
+        self.environment.pop("UVCHECK_PROGRESS", None)
 
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
@@ -120,6 +123,91 @@ class UvcheckTest(unittest.TestCase):
         self.assertIn("failure stdout", result.stdout)
         self.assertIn("failure stderr", result.stderr)
         self.assertRegex(result.stdout, r"FAIL python -c .* \(\d+\.\d{2}s\)")
+
+    def test_progress_configured_reports_failures_and_continues(self) -> None:
+        self.config_file.write_text(
+            "# First\npython -c 'print(\"hidden\")'\n"
+            '# Broken\npython -c \'import sys; print("bad"); print("error", file=sys.stderr); sys.exit(3)\'\n'
+            "# Last\npython -c 'pass'\n",
+            encoding="utf-8",
+        )
+
+        result = self.run_uvcheck("--progress")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("PASS [--------------------] First check\n", result.stdout)
+        self.assertIn("PASS [██████--------------] Broken check\n", result.stdout)
+        self.assertIn("FAIL [█████████████-------] Last check\n", result.stdout)
+        self.assertRegex(result.stdout, r"FAIL \[████████████████████\] 2/3 passed in \d+\.\d{2}s\n$")
+        self.assertIn("+ uv run python -c", result.stdout)
+        self.assertIn("bad\n", result.stdout)
+        self.assertIn("error\n", result.stderr)
+        self.assertNotIn("hidden\n", result.stdout)
+        self.assertNotIn("\033", result.stdout)
+        self.assertFalse(self.state_file.exists())
+
+    def test_progress_single_and_empty_checks(self) -> None:
+        result = self.run_uvcheck("--progress", "python", "-c", "raise SystemExit(4)")
+        self.assertEqual(result.returncode, 4)
+        self.assertRegex(result.stdout, r"FAIL \[████████████████████\] 0/1 passed in \d+\.\d{2}s\n$")
+        self.config_file.write_text("# empty\n", encoding="utf-8")
+        result = self.run_uvcheck("--progress")
+        self.assertEqual(result.returncode, 0)
+        self.assertRegex(result.stdout, r"^PASS \[████████████████████\] 0/0 passed in \d+\.\d{2}s\n$")
+
+    def test_progress_rejects_incompatible_modes(self) -> None:
+        for option in ("--json", "-x"):
+            with self.subTest(option=option):
+                result = self.run_uvcheck("--progress", option)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--progress cannot be combined", result.stderr)
+
+    def test_progress_environment_enables_mode_but_json_overrides_it(self) -> None:
+        self.environment["UVCHECK_PROGRESS"] = ""
+        result = self.run_uvcheck("python", "-c", "pass")
+        self.assertEqual(result.returncode, 0)
+        self.assertRegex(result.stdout, r"PASS \[████████████████████\] 1/1 passed in \d+\.\d{2}s\n$")
+        result = self.run_uvcheck("--json", "python", "-c", "pass")
+        self.assertEqual(json.loads(result.stdout)["status"], "PASS")
+
+    def test_progress_terminal_colors_follow_aggregate_status(self) -> None:
+        self.config_file.write_text(
+            "# Broken\npython -c 'raise SystemExit(1)'\n# Next\npython -c 'pass'\n",
+            encoding="utf-8",
+        )
+        self.environment["TERM"] = "xterm"
+        self.environment.pop("NO_COLOR", None)
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                [UVCHECK, "--progress"],
+                stdout=slave,
+                stderr=subprocess.PIPE,
+                env=self.environment,
+            )
+            os.close(slave)
+            slave = -1
+            chunks = []
+            while True:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            _, stderr = process.communicate()
+        finally:
+            os.close(master)
+            if slave != -1:
+                os.close(slave)
+        output = b"".join(chunks).decode("utf-8")
+        self.assertEqual(process.returncode, 1, stderr)
+        self.assertIn("\x1b[32m[--------------------]\x1b[0m Broken check", output)
+        self.assertIn("\x1b[31m[██████████----------]\x1b[0m Next check", output)
+        self.assertIn("\x1b[31m[████████████████████]\x1b[0m 1/2 passed", output)
 
     def test_direct_uvx_command_runs_as_written(self) -> None:
         fake_bin = self.config_file.parent / "bin"

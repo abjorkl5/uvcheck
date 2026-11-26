@@ -84,6 +84,7 @@ uvcheck -q
 uvcheck -q COMMAND [ARGUMENT ...]
 uvcheck -q -x
 uvcheck -q -x COMMAND [ARGUMENT ...]
+uvcheck --progress [COMMAND [ARGUMENT ...]]
 uvcheck COMMAND [ARGUMENT ...]
 uvcheck --json
 uvcheck --json COMMAND [ARGUMENT ...]
@@ -179,6 +180,10 @@ Set `UVCHECK_QUIET` to enable quiet mode by default; its value is ignored.
 Unset it to disable quiet mode by default. The `--quiet` and `-q` options also
 enable quiet mode for an individual run.
 
+Set `UVCHECK_PROGRESS` to enable progress mode by default; its value is
+ignored. Unset it to disable progress mode by default. Explicit `--json` or
+`-x` overrides this environment setting.
+
 The wrapper runs each configured command using its selected launcher. An
 unprefixed command implies `uv run`:
 
@@ -247,6 +252,14 @@ unchanged.
   report behavior.
 - `-x` prints the command even when quiet mode is enabled. Successful command
   output remains hidden.
+- `--progress` shows a bar with solid blocks and the currently running check. The bar is green
+  until a check fails, then red; the final line shows the overall PASS or FAIL,
+  passed checks out of the total, and total time. Successful command output is
+  hidden; failed commands and their output are shown. On non-interactive output
+  or with `TERM=dumb`, progress is printed as plain lines. `NO_COLOR` disables
+  bar colors. A single command counts as one check.
+  This mode takes precedence over quiet mode and cannot be combined with `--json`
+  or `-x`.
 - Uses the immediately preceding `#` comment as the status name, adding
   “check” (for example, `# Formatting` displays `PASS Formatting check`).
   Without a preceding comment, it displays the command as before.

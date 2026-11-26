@@ -16,6 +16,7 @@ const HELP: &str = r"Usage:
     uvcheck
     uvcheck --quiet [COMMAND [ARGUMENT ...]]
     uvcheck --quiet -x [COMMAND [ARGUMENT ...]]
+    uvcheck --progress [COMMAND [ARGUMENT ...]]
     uvcheck --json [COMMAND [ARGUMENT ...]]
     uvcheck --json --junit-xml PATH [COMMAND [ARGUMENT ...]]
     uvcheck COMMAND [ARGUMENT ...]
@@ -25,6 +26,7 @@ Run configured project checks through uv, or run a command and report its result
 Options:
     --help, -h  Show this help message
     --quiet, -q  Hide successful command output; show it on failure
+    --progress  Show total progress and the current check
     -x  Print the command even in quiet mode
     --init      Create the configuration file
     --start     Start a shared check session
@@ -189,6 +191,10 @@ fn update_session(returncode: i32) -> io::Result<()> {
 }
 
 fn stop_session() -> io::Result<i32> {
+    stop_session_with_summary(true)
+}
+
+fn stop_session_with_summary(show_summary: bool) -> io::Result<i32> {
     let path = state_file();
     let mut file = match File::open(&path) {
         Ok(file) => file,
@@ -204,17 +210,19 @@ fn stop_session() -> io::Result<i32> {
     let state = State::parse(&contents)?;
     fs::remove_file(path)?;
 
-    let elapsed = now_ns()?.saturating_sub(state.started_at) as f64 / 1_000_000_000.0;
     let (status, returncode) = if state.failed == 0 {
         ("PASS", 0)
     } else {
         ("FAIL", 1)
     };
-    let colored_status = colorize_status(status);
-    println!(
-        "\n{colored_status} ({} PASS, {} FAIL) in {elapsed:.2}s",
-        state.passed, state.failed
-    );
+    if show_summary {
+        let elapsed = now_ns()?.saturating_sub(state.started_at) as f64 / 1_000_000_000.0;
+        let colored_status = colorize_status(status);
+        println!(
+            "\n{colored_status} ({} PASS, {} FAIL) in {elapsed:.2}s",
+            state.passed, state.failed
+        );
+    }
     Ok(returncode)
 }
 
@@ -427,9 +435,7 @@ fn configured_commands() -> io::Result<Vec<ConfiguredCommand>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound && !explicit_config => {
             Ok(default_commands()
                 .into_iter()
-                .map(|(command, label)| {
-                    (vec!["uv".to_string(), "run".to_string()], command, label)
-                })
+                .map(|(command, label)| (vec!["uv".to_string(), "run".to_string()], command, label))
                 .collect())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
@@ -811,12 +817,7 @@ fn junit_xml_report(results: &[Value], timestamp: &str) -> io::Result<Vec<u8>> {
     Ok(writer.into_inner())
 }
 
-fn print_xml_command(
-    runner: &[String],
-    command: &[String],
-    label: Option<&str>,
-    result: &Value,
-) {
+fn print_xml_command(runner: &[String], command: &[String], label: Option<&str>, result: &Value) {
     println!("+ {} {}", display_command(runner), display_command(command));
     if let Some(stdout) = result["stdout"].as_str() {
         print!("{stdout}");
@@ -857,6 +858,98 @@ fn run_all(quiet: bool, show_command: bool) -> io::Result<i32> {
         run(&runner, &command, label.as_deref(), quiet, show_command)?;
     }
     stop_session()
+}
+
+fn run_progress(commands: &[ConfiguredCommand]) -> io::Result<i32> {
+    let total = commands.len();
+    let tty = stdout_is_tty() && !env::var("TERM").is_ok_and(|term| term == "dumb");
+    let mut failed = false;
+    let mut passed = 0;
+    let mut last_returncode = 0;
+    let started = Instant::now();
+    for (index, (runner, command, label)) in commands.iter().enumerate() {
+        let name = label
+            .as_ref()
+            .map_or_else(|| command.join(" "), |label| format!("{label} check"));
+        display_progress(index, total, failed, Some(&name), tty, None)?;
+        let (returncode, result) = run_json(runner, command)?;
+        if returncode != 0 {
+            failed = true;
+            if tty {
+                print!("\r\u{1b}[2K");
+            }
+            println!("+ {} {}", display_command(runner), display_command(command));
+            io::stdout().flush()?;
+            for (key, is_stderr) in [("stdout", false), ("stderr", true)] {
+                if let Some(output) = result[key].as_str().filter(|output| !output.is_empty()) {
+                    if is_stderr {
+                        eprint!("{output}");
+                        if !output.ends_with('\n') {
+                            eprintln!();
+                        }
+                        io::stderr().flush()?;
+                    } else {
+                        print!("{output}");
+                        if !output.ends_with('\n') {
+                            println!();
+                        }
+                        io::stdout().flush()?;
+                    }
+                }
+            }
+        } else {
+            passed += 1;
+        }
+        last_returncode = returncode;
+    }
+    display_progress(
+        total,
+        total,
+        failed,
+        None,
+        tty,
+        Some((started.elapsed().as_secs_f64(), passed)),
+    )?;
+    Ok(last_returncode)
+}
+
+fn display_progress(
+    completed: usize,
+    total: usize,
+    failed: bool,
+    name: Option<&str>,
+    tty: bool,
+    final_result: Option<(f64, usize)>,
+) -> io::Result<()> {
+    let filled = if total == 0 {
+        20
+    } else {
+        completed * 20 / total
+    };
+    let mut bar = format!("[{}{}]", "█".repeat(filled), "-".repeat(20 - filled));
+    if tty && !no_color() {
+        bar = format!("\u{1b}[{}m{bar}\u{1b}[0m", if failed { 31 } else { 32 });
+    }
+    let status = if failed { "FAIL" } else { "PASS" };
+    let prefix = if tty { "\r\u{1b}[2K" } else { "" };
+    let suffix = final_result.map_or_else(
+        || name.map_or_else(String::new, |name| format!(" {name}")),
+        |(elapsed, _)| format!(" passed in {elapsed:.2}s"),
+    );
+    let count_text =
+        final_result.map_or_else(String::new, |(_, passed)| format!(" {passed}/{total}"));
+    print!("{prefix}{status} {bar}{count_text}{suffix}");
+    if !tty || final_result.is_some() {
+        println!();
+    }
+    io::stdout().flush()
+}
+
+fn run_all_progress() -> io::Result<i32> {
+    let commands = configured_commands()?;
+    start_session()?;
+    run_progress(&commands)?;
+    stop_session_with_summary(false)
 }
 
 fn run_all_json() -> io::Result<i32> {
@@ -904,19 +997,29 @@ fn main() -> ExitCode {
     let mut json_output = false;
     let mut quiet = quiet_enabled_by_environment();
     let mut show_command = false;
-    while arguments
-        .first()
-        .is_some_and(|argument| {
-            argument == "--json" || argument == "--quiet" || argument == "-q" || argument == "-x"
-        })
-    {
+    let mut explicit_progress = false;
+    while arguments.first().is_some_and(|argument| {
+        argument == "--json"
+            || argument == "--quiet"
+            || argument == "-q"
+            || argument == "-x"
+            || argument == "--progress"
+    }) {
         match arguments.remove(0).as_str() {
             "--json" => json_output = true,
             "--quiet" | "-q" => quiet = true,
             "-x" => show_command = true,
+            "--progress" => explicit_progress = true,
             _ => unreachable!(),
         }
     }
+    if explicit_progress && (json_output || show_command) {
+        eprintln!("uvcheck: --progress cannot be combined with --json or -x");
+        return ExitCode::from(2);
+    }
+    let progress = (explicit_progress || env::var_os("UVCHECK_PROGRESS").is_some())
+        && !json_output
+        && !show_command;
     let junit_xml_path = if arguments
         .first()
         .is_some_and(|argument| argument == "--junit-xml")
@@ -939,6 +1042,7 @@ fn main() -> ExitCode {
     let result = match arguments.as_slice() {
         [] if junit_xml_output => run_all_xml(junit_xml_path.as_deref().unwrap(), json_output),
         [] if json_output => run_all_json(),
+        [] if progress => run_all_progress(),
         [] => run_all(quiet, show_command),
         [argument] if argument == "--help" || argument == "-h" => {
             print_help();
@@ -962,6 +1066,10 @@ fn main() -> ExitCode {
                 println!("{report}");
                 returncode
             })
+        }
+        command if progress => {
+            let (runner, command) = cli_command(command);
+            run_progress(&[(runner, command, None)])
         }
         command => {
             let (runner, command) = cli_command(command);

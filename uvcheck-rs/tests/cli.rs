@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::Read;
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -36,7 +38,8 @@ fn run_uvcheck_with_environment(
         .args(arguments)
         .env("UVCHECK_STATE_FILE", state_file)
         .env("UVCHECK_CONFIG_FILE", config_file)
-        .env_remove("UVCHECK_QUIET");
+        .env_remove("UVCHECK_QUIET")
+        .env_remove("UVCHECK_PROGRESS");
     if let Some(value) = quiet {
         command.env("UVCHECK_QUIET", value);
     }
@@ -97,6 +100,119 @@ fn no_arguments_runs_configured_commands() {
     assert!(!state_file.exists());
 
     fs::remove_file(config_file).expect("failed to remove test configuration");
+}
+
+#[test]
+fn progress_reports_failures_and_continues() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    fs::write(
+        &config_file,
+        "# First\npython -c 'print(\"hidden\")'\n\
+         # Broken\npython -c 'import sys; print(\"bad\"); print(\"error\", file=sys.stderr); sys.exit(3)'\n\
+         # Last\npython -c 'pass'\n",
+    )
+    .unwrap();
+    let result = run_uvcheck(&state_file, &config_file, &["--progress"]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(stdout.contains("PASS [--------------------] First check\n"));
+    assert!(stdout.contains("PASS [██████--------------] Broken check\n"));
+    assert!(stdout.contains("FAIL [█████████████-------] Last check\n"));
+    assert!(stdout.contains("FAIL [████████████████████] 2/3 passed in "));
+    assert!(stdout.contains("+ uv run python -c"));
+    assert!(stdout.contains("bad\n"));
+    assert!(stderr.contains("error\n"));
+    assert!(!stdout.contains("hidden\n"));
+    assert!(!stdout.contains('\u{1b}'));
+    assert!(!state_file.exists());
+    fs::remove_file(config_file).unwrap();
+}
+
+#[test]
+fn progress_single_empty_and_environment() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    let result = run_uvcheck(
+        &state_file,
+        &config_file,
+        &["--progress", "python", "-c", "raise SystemExit(4)"],
+    );
+    assert_eq!(result.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&result.stdout)
+        .contains("FAIL [████████████████████] 0/1 passed in "));
+    fs::write(&config_file, "# empty\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .env("UVCHECK_STATE_FILE", &state_file)
+        .env("UVCHECK_CONFIG_FILE", &config_file)
+        .env("UVCHECK_PROGRESS", "")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout)
+        .starts_with("PASS [████████████████████] 0/0 passed in "));
+    let result = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .args(["--json", "python", "-c", "pass"])
+        .env("UVCHECK_STATE_FILE", &state_file)
+        .env("UVCHECK_PROGRESS", "")
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["status"],
+        "PASS"
+    );
+    for option in ["--json", "-x"] {
+        let result = run_uvcheck(&state_file, &config_file, &["--progress", option]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--progress cannot be combined"));
+    }
+    fs::remove_file(config_file).unwrap();
+}
+
+#[test]
+fn progress_terminal_colors_follow_aggregate_status() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    fs::write(
+        &config_file,
+        "# Broken\npython -c 'raise SystemExit(1)'\n# Next\npython -c 'pass'\n",
+    )
+    .unwrap();
+    let (mut master, mut slave) = (-1, -1);
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        },
+        0
+    );
+    let mut master = unsafe { fs::File::from_raw_fd(master) };
+    let slave = unsafe { fs::File::from_raw_fd(slave) };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .arg("--progress")
+        .env("UVCHECK_STATE_FILE", &state_file)
+        .env("UVCHECK_CONFIG_FILE", &config_file)
+        .env("TERM", "xterm")
+        .env_remove("NO_COLOR")
+        .stdout(slave)
+        .spawn()
+        .unwrap();
+    let mut output = Vec::new();
+    if let Err(error) = master.read_to_end(&mut output) {
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("\u{1b}[32m[--------------------]\u{1b}[0m Broken check"));
+    assert!(output.contains("\u{1b}[31m[██████████----------]\u{1b}[0m Next check"));
+    assert!(output.contains("\u{1b}[31m[████████████████████]\u{1b}[0m 1/2 passed"));
+    fs::remove_file(config_file).unwrap();
 }
 
 #[test]
