@@ -211,6 +211,76 @@ fn json_failed_command_preserves_exit_code() {
 }
 
 #[test]
+fn quiet_success_prints_only_pass_status() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+
+    let completed = run_uvcheck(
+        &state_file,
+        &config_file,
+        &[
+            "-q",
+            "python",
+            "-c",
+            "import sys; print('hidden' + ' stdout'); print('hidden' + ' stderr', file=sys.stderr)",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert!(completed.status.success());
+    assert!(stdout.starts_with("PASS python -c "));
+    assert!(stdout.ends_with("s)\n"));
+    assert!(!stdout.contains("+ uv run"));
+    assert!(!stdout.contains("hidden stdout"));
+    assert!(completed.stderr.is_empty());
+}
+
+#[test]
+fn quiet_failure_prints_command_and_output() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+
+    let completed = run_uvcheck(
+        &state_file,
+        &config_file,
+        &[
+            "--quiet",
+            "python",
+            "-c",
+            "import sys; print('failure stdout'); print('failure stderr', file=sys.stderr); raise SystemExit(4)",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert_eq!(completed.status.code(), Some(4));
+    assert!(stdout.contains("+ uv run python -c"));
+    assert!(stdout.contains("failure stdout"));
+    assert!(String::from_utf8_lossy(&completed.stderr).contains("failure stderr"));
+    assert!(stdout.contains("FAIL python -c "));
+}
+
+#[test]
+fn quiet_configured_success_hides_output_but_keeps_session_summary() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    fs::write(
+        &config_file,
+        "# Formatting\npython -c 'print(\"hidden configured output\")'\n",
+    )
+    .expect("failed to write test configuration");
+
+    let completed = run_uvcheck(&state_file, &config_file, &["--quiet"]);
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert!(completed.status.success());
+    assert!(stdout.starts_with("PASS Formatting check ("));
+    assert!(stdout.contains("s)\n\nPASS (1 PASS, 0 FAIL) in "));
+    assert!(!stdout.contains("hidden configured output"));
+
+    fs::remove_file(config_file).expect("failed to remove test configuration");
+}
+
+#[test]
 fn json_configured_report_includes_command_results_and_summary() {
     let state_file = temporary_path("state");
     let config_file = temporary_path("config");

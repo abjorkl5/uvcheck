@@ -78,6 +78,10 @@ that policy.
 
 ```shell
 uvcheck
+uvcheck --quiet
+uvcheck --quiet COMMAND [ARGUMENT ...]
+uvcheck -q
+uvcheck -q COMMAND [ARGUMENT ...]
 uvcheck COMMAND [ARGUMENT ...]
 uvcheck --json
 uvcheck --json COMMAND [ARGUMENT ...]
@@ -228,7 +232,13 @@ unchanged.
 
 ## Behavior
 
-- Prints the command before running it.
+- Normally prints the command before running it; quiet mode prints it only on
+  failure.
+- `--quiet` (or `-q`) hides commands and their output on success, printing only
+  the `PASS` status line. Configured runs still print their final summary after
+  a blank line. On failure it prints the command, output, and `FAIL` status as
+  usual. This option applies to human-readable runs; `--json` keeps its JSON
+  report behavior.
 - Uses the immediately preceding `#` comment as the status name, adding
   “check” (for example, `# Formatting` displays `PASS Formatting check`).
   Without a preceding comment, it displays the command as before.

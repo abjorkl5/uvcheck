@@ -14,6 +14,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const PROGRESS_BYTES: &[u8] = b".FEsxXpr";
 const HELP: &str = r"Usage:
     uvcheck
+    uvcheck --quiet [COMMAND [ARGUMENT ...]]
     uvcheck --json [COMMAND [ARGUMENT ...]]
     uvcheck --json --junit-xml PATH [COMMAND [ARGUMENT ...]]
     uvcheck COMMAND [ARGUMENT ...]
@@ -22,6 +23,7 @@ Run configured project checks through uv, or run a command and report its result
 
 Options:
     --help, -h  Show this help message
+    --quiet, -q  Hide successful command output; show it on failure
     --init      Create the configuration file
     --start     Start a shared check session
     --stop      Stop a shared check session and print its summary
@@ -592,8 +594,7 @@ fn test_result(stdout: &[u8], stderr: &[u8], progress_started: bool, success: bo
     }
 }
 
-fn run(runner: &[String], command: &[String], label: Option<&str>) -> io::Result<i32> {
-    println!("+ {} {}", display_command(runner), display_command(command));
+fn run(runner: &[String], command: &[String], label: Option<&str>, quiet: bool) -> io::Result<i32> {
     let started = Instant::now();
     let unittest = is_unittest(command);
     let pytest = is_pytest(command);
@@ -603,6 +604,30 @@ fn run(runner: &[String], command: &[String], label: Option<&str>) -> io::Result
         .args(command)
         .env("NO_COLOR", "1");
 
+    if quiet {
+        let output = process.output()?;
+        let returncode = output.status.code().unwrap_or(1);
+        if returncode != 0 {
+            println!("+ {} {}", display_command(runner), display_command(command));
+            if unittest || pytest {
+                test_result(&output.stdout, &output.stderr, false, false, pytest);
+            } else {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            }
+        }
+        let result = if returncode == 0 { "PASS" } else { "FAIL" };
+        println!(
+            "{} {} ({:.2}s)",
+            colorize_status(result),
+            status_name(command, label),
+            started.elapsed().as_secs_f64()
+        );
+        update_session(returncode)?;
+        return Ok(returncode);
+    }
+
+    println!("+ {} {}", display_command(runner), display_command(command));
     if unittest || pytest {
         let mut child = process
             .stdout(Stdio::piped())
@@ -812,11 +837,11 @@ fn run_xml(
     Ok(returncode)
 }
 
-fn run_all() -> io::Result<i32> {
+fn run_all(quiet: bool) -> io::Result<i32> {
     let commands = configured_commands()?;
     start_session()?;
     for (runner, command, label) in commands {
-        run(&runner, &command, label.as_deref())?;
+        run(&runner, &command, label.as_deref(), quiet)?;
     }
     stop_session()
 }
@@ -859,11 +884,17 @@ fn print_help() {
 
 fn main() -> ExitCode {
     let mut arguments: Vec<String> = env::args().skip(1).collect();
-    let json_output = arguments
+    let mut json_output = false;
+    let mut quiet = false;
+    while arguments
         .first()
-        .is_some_and(|argument| argument == "--json");
-    if json_output {
-        arguments.remove(0);
+        .is_some_and(|argument| argument == "--json" || argument == "--quiet" || argument == "-q")
+    {
+        match arguments.remove(0).as_str() {
+            "--json" => json_output = true,
+            "--quiet" | "-q" => quiet = true,
+            _ => unreachable!(),
+        }
     }
     let junit_xml_path = if arguments
         .first()
@@ -887,7 +918,7 @@ fn main() -> ExitCode {
     let result = match arguments.as_slice() {
         [] if junit_xml_output => run_all_xml(junit_xml_path.as_deref().unwrap(), json_output),
         [] if json_output => run_all_json(),
-        [] => run_all(),
+        [] => run_all(quiet),
         [argument] if argument == "--help" || argument == "-h" => {
             print_help();
             Ok(0)
@@ -913,7 +944,7 @@ fn main() -> ExitCode {
         }
         command => {
             let (runner, command) = cli_command(command);
-            run(&runner, &command, None)
+            run(&runner, &command, None, quiet)
         }
     };
 
@@ -958,6 +989,7 @@ mod tests {
     fn help_describes_the_command_interface() {
         assert!(HELP.contains("uvcheck COMMAND [ARGUMENT ...]"));
         assert!(HELP.contains("--init"));
+        assert!(HELP.contains("--quiet, -q"));
         assert!(HELP.contains("--start"));
         assert!(HELP.contains("--stop"));
         assert!(HELP.contains("--json --junit-xml PATH"));

@@ -78,6 +78,34 @@ class UvcheckTest(unittest.TestCase):
         self.assertEqual(report["status"], "FAIL")
         self.assertEqual(report["exit_code"], 3)
 
+    def test_quiet_success_prints_only_pass_status(self) -> None:
+        result = self.run_uvcheck(
+            "-q",
+            "python",
+            "-c",
+            "import sys; print('hidden' + ' stdout'); print('hidden' + ' stderr', file=sys.stderr)",
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertRegex(result.stdout, r"^PASS python -c .* \(\d+\.\d{2}s\)\n$")
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("+ uv run", result.stdout)
+        self.assertNotIn("hidden stdout", result.stdout)
+
+    def test_quiet_failure_prints_command_and_output(self) -> None:
+        result = self.run_uvcheck(
+            "--quiet",
+            "python",
+            "-c",
+            "import sys; print('failure stdout'); print('failure stderr', file=sys.stderr); raise SystemExit(4)",
+        )
+
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("+ uv run python -c", result.stdout)
+        self.assertIn("failure stdout", result.stdout)
+        self.assertIn("failure stderr", result.stderr)
+        self.assertRegex(result.stdout, r"FAIL python -c .* \(\d+\.\d{2}s\)")
+
     def test_direct_uvx_command_runs_as_written(self) -> None:
         fake_bin = self.config_file.parent / "bin"
         fake_bin.mkdir()
@@ -207,6 +235,7 @@ class UvcheckTest(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 0)
                 self.assertIn("Usage:", result.stdout)
+                self.assertIn("--quiet, -q", result.stdout)
                 self.assertIn("--init", result.stdout)
                 self.assertIn("--start", result.stdout)
                 self.assertIn("--stop", result.stdout)
@@ -259,6 +288,21 @@ class UvcheckTest(unittest.TestCase):
         self.assertIn("+ uv run python -c", completed.stdout)
         self.assertIn("shorthand configured check", completed.stdout)
         self.assertRegex(completed.stdout, r"PASS python -c .* \(\d+\.\d{2}s\)")
+
+    def test_quiet_configured_success_hides_output_and_keeps_session_summary(self) -> None:
+        self.config_file.write_text(
+            "# Formatting\npython -c 'print(\"hidden configured output\")'\n",
+            encoding="utf-8",
+        )
+
+        completed = self.run_uvcheck("--quiet")
+
+        self.assertEqual(completed.returncode, 0)
+        self.assertRegex(
+            completed.stdout,
+            r"^PASS Formatting check \(\d+\.\d{2}s\)\n\nPASS \(1 PASS, 0 FAIL\) in \d+\.\d{2}s\n$",
+        )
+        self.assertNotIn("hidden configured output", completed.stdout)
 
     def test_no_arguments_runs_uvx_and_uv_tool_commands(self) -> None:
         self.config_file.write_text(
