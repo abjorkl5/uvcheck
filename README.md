@@ -4,6 +4,19 @@
 
 ![uvcheck logo](./assets/uvcheck.png)
 
+✨ **A little polish for your project checks:**
+
+- 🧘 **Zen mode:** `--quiet` (or `-q`) hushes successful commands and their
+  output; set `NO_COLOR=1` for a color-free calm.
+- 🧪 **JUnit mode:** `--progress` gives you the classic green bar while checks
+  run, turning red if one fails, with a tidy PASS/FAIL summary. For the
+  CI-friendly XML report, use `--json --junit-xml report.xml` to include
+  timings and captured output for each check.
+- 🤖 **Robot mode:** `--json` gives scripts and agents structured results
+  instead of human-readable output.
+- ⏱️ **The classics:** clear PASS/FAIL statuses, elapsed times, helpful failure
+  output, and test progress—because the old niceties are still nice.
+
 ## Installation
 
 From the repository root, choose either implementation. Both provide the
