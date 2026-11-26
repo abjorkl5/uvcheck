@@ -173,6 +173,10 @@ Set `UVCHECK_CONFIG_FILE` to override the config path explicitly. When that
 path is missing or unreadable, `uvcheck` reports the I/O or config error
 instead of silently falling back to the built-in defaults.
 
+Set `UVCHECK_QUIET` to enable quiet mode by default; its value is ignored.
+Unset it to disable quiet mode by default. The `--quiet` and `-q` options also
+enable quiet mode for an individual run.
+
 The wrapper runs each configured command using its selected launcher. An
 unprefixed command implies `uv run`:
 

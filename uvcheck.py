@@ -530,7 +530,7 @@ def run(
 def main() -> int:
     arguments = sys.argv[1:]
     json_output = False
-    quiet = False
+    quiet = "UVCHECK_QUIET" in os.environ
     while arguments[:1] and arguments[0] in ("--json", "--quiet", "-q"):
         option = arguments.pop(0)
         if option == "--json":

@@ -24,6 +24,7 @@ class UvcheckTest(unittest.TestCase):
             "UVCHECK_CONFIG_FILE": str(self.config_file),
             "UVCHECK_STATE_FILE": str(self.state_file),
         }
+        self.environment.pop("UVCHECK_QUIET", None)
 
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
@@ -303,6 +304,21 @@ class UvcheckTest(unittest.TestCase):
             r"^PASS Formatting check \(\d+\.\d{2}s\)\n\nPASS \(1 PASS, 0 FAIL\) in \d+\.\d{2}s\n$",
         )
         self.assertNotIn("hidden configured output", completed.stdout)
+
+    def test_quiet_environment_variable_enables_quiet_mode(self) -> None:
+        self.config_file.write_text(
+            "# Environment default\npython -c 'print(\"hidden env output\")'\n",
+            encoding="utf-8",
+        )
+        self.environment["UVCHECK_QUIET"] = " YES "
+
+        completed = self.run_uvcheck()
+
+        self.assertEqual(completed.returncode, 0)
+        self.assertIn("PASS Environment default check (", completed.stdout)
+        self.assertIn("\n\nPASS (1 PASS, 0 FAIL) in ", completed.stdout)
+        self.assertNotIn("hidden env output", completed.stdout)
+        self.assertNotIn("+ uv run", completed.stdout)
 
     def test_no_arguments_runs_uvx_and_uv_tool_commands(self) -> None:
         self.config_file.write_text(

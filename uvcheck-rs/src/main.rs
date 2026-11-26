@@ -882,10 +882,14 @@ fn print_help() {
     print!("{HELP}");
 }
 
+fn quiet_enabled_by_environment() -> bool {
+    env::var_os("UVCHECK_QUIET").is_some()
+}
+
 fn main() -> ExitCode {
     let mut arguments: Vec<String> = env::args().skip(1).collect();
     let mut json_output = false;
-    let mut quiet = false;
+    let mut quiet = quiet_enabled_by_environment();
     while arguments
         .first()
         .is_some_and(|argument| argument == "--json" || argument == "--quiet" || argument == "-q")

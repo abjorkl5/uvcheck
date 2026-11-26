@@ -13,12 +13,34 @@ fn temporary_path(name: &str) -> PathBuf {
 }
 
 fn run_uvcheck(state_file: &Path, config_file: &Path, arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+    run_uvcheck_with_environment(state_file, config_file, arguments, None)
+}
+
+fn run_uvcheck_with_quiet(
+    state_file: &Path,
+    config_file: &Path,
+    arguments: &[&str],
+    quiet: &str,
+) -> Output {
+    run_uvcheck_with_environment(state_file, config_file, arguments, Some(quiet))
+}
+
+fn run_uvcheck_with_environment(
+    state_file: &Path,
+    config_file: &Path,
+    arguments: &[&str],
+    quiet: Option<&str>,
+) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_uvcheck"));
+    command
         .args(arguments)
         .env("UVCHECK_STATE_FILE", state_file)
         .env("UVCHECK_CONFIG_FILE", config_file)
-        .output()
-        .expect("failed to run uvcheck")
+        .env_remove("UVCHECK_QUIET");
+    if let Some(value) = quiet {
+        command.env("UVCHECK_QUIET", value);
+    }
+    command.output().expect("failed to run uvcheck")
 }
 
 #[test]
@@ -276,6 +298,28 @@ fn quiet_configured_success_hides_output_but_keeps_session_summary() {
     assert!(stdout.starts_with("PASS Formatting check ("));
     assert!(stdout.contains("s)\n\nPASS (1 PASS, 0 FAIL) in "));
     assert!(!stdout.contains("hidden configured output"));
+
+    fs::remove_file(config_file).expect("failed to remove test configuration");
+}
+
+#[test]
+fn quiet_environment_variable_enables_quiet_mode() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    fs::write(
+        &config_file,
+        "# Environment default\npython -c 'print(\"hidden env output\")'\n",
+    )
+    .expect("failed to write test configuration");
+
+    let completed = run_uvcheck_with_quiet(&state_file, &config_file, &[], "YES");
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert!(completed.status.success());
+    assert!(stdout.contains("PASS Environment default check ("));
+    assert!(stdout.contains("\n\nPASS (1 PASS, 0 FAIL) in "));
+    assert!(!stdout.contains("hidden env output"));
+    assert!(!stdout.contains("+ uv run"));
 
     fs::remove_file(config_file).expect("failed to remove test configuration");
 }
