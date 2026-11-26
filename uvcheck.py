@@ -40,6 +40,7 @@ HELP = """\
 Usage:
   uvcheck
   uvcheck --quiet [COMMAND [ARGUMENT ...]]
+  uvcheck --quiet -x [COMMAND [ARGUMENT ...]]
   uvcheck --json [COMMAND [ARGUMENT ...]]
   uvcheck --json --junit-xml PATH [COMMAND [ARGUMENT ...]]
   uvcheck COMMAND [ARGUMENT ...]
@@ -49,6 +50,7 @@ Run configured project checks through uv, or run a command and report its result
 Options:
   --help, -h  Show this help message
   --quiet, -q  Hide successful command output; show it on failure
+  -x  Print the command even in quiet mode
   --init      Create the configuration file
   --start     Start a shared check session
   --stop      Stop a shared check session and print its summary
@@ -245,7 +247,13 @@ def write_junit_xml(path: Path, results: list[dict[str, object]], timestamp: str
     return 0
 
 
-def run_all(*, json_output: bool = False, quiet: bool = False, xml_path: Path | None = None) -> int:
+def run_all(
+    *,
+    json_output: bool = False,
+    quiet: bool = False,
+    show_command: bool = False,
+    xml_path: Path | None = None,
+) -> int:
     has_explicit_config = "UVCHECK_CONFIG_FILE" in os.environ
     try:
         lines = CONFIG_FILE.read_text(encoding="utf-8").splitlines()
@@ -306,6 +314,7 @@ def run_all(*, json_output: bool = False, quiet: bool = False, xml_path: Path | 
             json_output=json_output,
             xml_output=xml_path is not None,
             quiet=quiet,
+            show_command=show_command,
         )
         if result is not None:
             results.append(result)
@@ -466,6 +475,7 @@ def run(
     json_output: bool = False,
     xml_output: bool = False,
     quiet: bool = False,
+    show_command: bool = False,
 ) -> tuple[int, dict[str, object] | None]:
     started = time.perf_counter()
     is_unittest = is_unittest_command(command)
@@ -473,7 +483,7 @@ def run(
     is_tracked = is_unittest or is_pytest
     progress_started = False
     environment = os.environ | {"NO_COLOR": "1"}
-    if not json_output and not quiet:
+    if not json_output and (not quiet or show_command):
         print(f"+ {shlex.join(runner)} {shlex.join(command)}", flush=True)
 
     if json_output or xml_output or quiet:
@@ -490,7 +500,8 @@ def run(
     status: Status = "PASS" if returncode == 0 else "FAIL"
 
     if quiet and not json_output and returncode != 0:
-        print(f"+ {shlex.join(runner)} {shlex.join(command)}")
+        if not show_command:
+            print(f"+ {shlex.join(runner)} {shlex.join(command)}")
         if is_tracked:
             print_test_summary(stdout, stderr, returncode, is_pytest)
         else:
@@ -531,10 +542,13 @@ def main() -> int:
     arguments = sys.argv[1:]
     json_output = False
     quiet = "UVCHECK_QUIET" in os.environ
-    while arguments[:1] and arguments[0] in ("--json", "--quiet", "-q"):
+    show_command = False
+    while arguments[:1] and arguments[0] in ("--json", "--quiet", "-q", "-x"):
         option = arguments.pop(0)
         if option == "--json":
             json_output = True
+        elif option == "-x":
+            show_command = True
         else:
             quiet = True
     xml_path = None
@@ -548,7 +562,12 @@ def main() -> int:
         print("uvcheck: --junit-xml requires --json", file=sys.stderr)
         return 2
     if not arguments:
-        return run_all(json_output=json_output, quiet=quiet, xml_path=xml_path)
+        return run_all(
+            json_output=json_output,
+            quiet=quiet,
+            show_command=show_command,
+            xml_path=xml_path,
+        )
     if arguments in (["--help"], ["-h"]):
         print(HELP, end="")
         return 0
@@ -566,6 +585,7 @@ def main() -> int:
         json_output=json_output,
         xml_output=xml_path is not None,
         quiet=quiet,
+        show_command=show_command,
     )
     if xml_path is not None and result is not None:
         assert xml_timestamp is not None

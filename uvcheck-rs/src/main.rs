@@ -15,6 +15,7 @@ const PROGRESS_BYTES: &[u8] = b".FEsxXpr";
 const HELP: &str = r"Usage:
     uvcheck
     uvcheck --quiet [COMMAND [ARGUMENT ...]]
+    uvcheck --quiet -x [COMMAND [ARGUMENT ...]]
     uvcheck --json [COMMAND [ARGUMENT ...]]
     uvcheck --json --junit-xml PATH [COMMAND [ARGUMENT ...]]
     uvcheck COMMAND [ARGUMENT ...]
@@ -24,6 +25,7 @@ Run configured project checks through uv, or run a command and report its result
 Options:
     --help, -h  Show this help message
     --quiet, -q  Hide successful command output; show it on failure
+    -x  Print the command even in quiet mode
     --init      Create the configuration file
     --start     Start a shared check session
     --stop      Stop a shared check session and print its summary
@@ -594,7 +596,13 @@ fn test_result(stdout: &[u8], stderr: &[u8], progress_started: bool, success: bo
     }
 }
 
-fn run(runner: &[String], command: &[String], label: Option<&str>, quiet: bool) -> io::Result<i32> {
+fn run(
+    runner: &[String],
+    command: &[String],
+    label: Option<&str>,
+    quiet: bool,
+    show_command: bool,
+) -> io::Result<i32> {
     let started = Instant::now();
     let unittest = is_unittest(command);
     let pytest = is_pytest(command);
@@ -605,10 +613,15 @@ fn run(runner: &[String], command: &[String], label: Option<&str>, quiet: bool) 
         .env("NO_COLOR", "1");
 
     if quiet {
+        if show_command {
+            println!("+ {} {}", display_command(runner), display_command(command));
+        }
         let output = process.output()?;
         let returncode = output.status.code().unwrap_or(1);
         if returncode != 0 {
-            println!("+ {} {}", display_command(runner), display_command(command));
+            if !show_command {
+                println!("+ {} {}", display_command(runner), display_command(command));
+            }
             if unittest || pytest {
                 test_result(&output.stdout, &output.stderr, false, false, pytest);
             } else {
@@ -837,11 +850,11 @@ fn run_xml(
     Ok(returncode)
 }
 
-fn run_all(quiet: bool) -> io::Result<i32> {
+fn run_all(quiet: bool, show_command: bool) -> io::Result<i32> {
     let commands = configured_commands()?;
     start_session()?;
     for (runner, command, label) in commands {
-        run(&runner, &command, label.as_deref(), quiet)?;
+        run(&runner, &command, label.as_deref(), quiet, show_command)?;
     }
     stop_session()
 }
@@ -890,13 +903,17 @@ fn main() -> ExitCode {
     let mut arguments: Vec<String> = env::args().skip(1).collect();
     let mut json_output = false;
     let mut quiet = quiet_enabled_by_environment();
+    let mut show_command = false;
     while arguments
         .first()
-        .is_some_and(|argument| argument == "--json" || argument == "--quiet" || argument == "-q")
+        .is_some_and(|argument| {
+            argument == "--json" || argument == "--quiet" || argument == "-q" || argument == "-x"
+        })
     {
         match arguments.remove(0).as_str() {
             "--json" => json_output = true,
             "--quiet" | "-q" => quiet = true,
+            "-x" => show_command = true,
             _ => unreachable!(),
         }
     }
@@ -922,7 +939,7 @@ fn main() -> ExitCode {
     let result = match arguments.as_slice() {
         [] if junit_xml_output => run_all_xml(junit_xml_path.as_deref().unwrap(), json_output),
         [] if json_output => run_all_json(),
-        [] => run_all(quiet),
+        [] => run_all(quiet, show_command),
         [argument] if argument == "--help" || argument == "-h" => {
             print_help();
             Ok(0)
@@ -948,7 +965,7 @@ fn main() -> ExitCode {
         }
         command => {
             let (runner, command) = cli_command(command);
-            run(&runner, &command, None, quiet)
+            run(&runner, &command, None, quiet, show_command)
         }
     };
 
@@ -994,6 +1011,7 @@ mod tests {
         assert!(HELP.contains("uvcheck COMMAND [ARGUMENT ...]"));
         assert!(HELP.contains("--init"));
         assert!(HELP.contains("--quiet, -q"));
+        assert!(HELP.contains("-x  Print the command even in quiet mode"));
         assert!(HELP.contains("--start"));
         assert!(HELP.contains("--stop"));
         assert!(HELP.contains("--json --junit-xml PATH"));

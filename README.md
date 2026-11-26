@@ -82,6 +82,8 @@ uvcheck --quiet
 uvcheck --quiet COMMAND [ARGUMENT ...]
 uvcheck -q
 uvcheck -q COMMAND [ARGUMENT ...]
+uvcheck -q -x
+uvcheck -q -x COMMAND [ARGUMENT ...]
 uvcheck COMMAND [ARGUMENT ...]
 uvcheck --json
 uvcheck --json COMMAND [ARGUMENT ...]
@@ -243,6 +245,8 @@ unchanged.
   a blank line. On failure it prints the command, output, and `FAIL` status as
   usual. This option applies to human-readable runs; `--json` keeps its JSON
   report behavior.
+- `-x` prints the command even when quiet mode is enabled. Successful command
+  output remains hidden.
 - Uses the immediately preceding `#` comment as the status name, adding
   “check” (for example, `# Formatting` displays `PASS Formatting check`).
   Without a preceding comment, it displays the command as before.

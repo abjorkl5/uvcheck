@@ -258,6 +258,24 @@ fn quiet_success_prints_only_pass_status() {
 }
 
 #[test]
+fn quiet_x_prints_command_but_keeps_output_hidden() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+
+    let completed = run_uvcheck(
+        &state_file,
+        &config_file,
+        &["-q", "-x", "python", "-c", "print('SUPPRESSED' + 'OUTPUT')"],
+    );
+    let stdout = String::from_utf8_lossy(&completed.stdout);
+
+    assert!(completed.status.success());
+    assert!(stdout.contains("+ uv run python -c"));
+    assert!(stdout.contains("PASS python -c"));
+    assert!(!stdout.contains("SUPPRESSEDOUTPUT"));
+}
+
+#[test]
 fn quiet_failure_prints_command_and_output() {
     let state_file = temporary_path("state");
     let config_file = temporary_path("config");

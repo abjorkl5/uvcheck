@@ -93,6 +93,20 @@ class UvcheckTest(unittest.TestCase):
         self.assertNotIn("+ uv run", result.stdout)
         self.assertNotIn("hidden stdout", result.stdout)
 
+    def test_quiet_x_prints_command_but_keeps_output_hidden(self) -> None:
+        result = self.run_uvcheck(
+            "-q",
+            "-x",
+            "python",
+            "-c",
+            "print('SUPPRESSED' + 'OUTPUT')",
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("+ uv run python -c", result.stdout)
+        self.assertIn("PASS python -c", result.stdout)
+        self.assertNotIn("SUPPRESSEDOUTPUT", result.stdout)
+
     def test_quiet_failure_prints_command_and_output(self) -> None:
         result = self.run_uvcheck(
             "--quiet",
