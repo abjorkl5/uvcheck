@@ -229,6 +229,9 @@ unchanged.
 ## Behavior
 
 - Prints the command before running it.
+- Uses the immediately preceding `#` comment as the status name, adding
+  “check” (for example, `# Formatting` displays `PASS Formatting check`).
+  Without a preceding comment, it displays the command as before.
 - Sets `NO_COLOR=1` in the child process environment.
 - Reports `PASS` or `FAIL` and elapsed time, using dark green for `PASS` and dark red for `FAIL` when stdout is a
   TTY and `NO_COLOR` is not set.

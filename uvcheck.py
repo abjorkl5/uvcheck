@@ -135,8 +135,9 @@ def stop_session(*, json_output: bool = False, commands: list[dict[str, object]]
     return 0 if failed == 0 else 1
 
 
-def default_commands() -> list[tuple[list[str], list[str]]]:
-    return [(DEFAULT_RUNNER, command.copy()) for command in DEFAULT_COMMANDS]
+def default_commands() -> list[tuple[list[str], list[str], str | None]]:
+    labels = ["Formatting", "Linting", "Unit Testing"]
+    return [(DEFAULT_RUNNER, command.copy(), label) for command, label in zip(DEFAULT_COMMANDS, labels, strict=True)]
 
 
 def cli_command(arguments: Sequence[str]) -> tuple[list[str], Sequence[str]]:
@@ -155,7 +156,7 @@ def default_config() -> str:
         "uv run ruff format --check\n"
         "# Linting\n"
         "uv run ruff check\n"
-        "# Unit tests\n"
+        "# Unit Testing\n"
         "uv run python -m unittest -b\n"
     )
 
@@ -258,7 +259,17 @@ def run_all(*, json_output: bool = False, xml_path: Path | None = None) -> int:
         return 2
     else:
         commands = []
+        label = None
         for line_number, line in enumerate(lines, start=1):
+            stripped_line = line.strip()
+            if not stripped_line:
+                label = None
+                continue
+            if stripped_line.startswith("#"):
+                label = stripped_line[1:].strip() or None
+                if stripped_line.startswith("#!"):
+                    label = None
+                continue
             command = shlex.split(line, comments=True)
             if not command:
                 continue
@@ -275,13 +286,20 @@ def run_all(*, json_output: bool = False, xml_path: Path | None = None) -> int:
                 return 2
             runner = explicit_runner or DEFAULT_RUNNER
             command_start = len(runner) if explicit_runner is not None else 0
-            commands.append((runner, command[command_start:]))
+            commands.append((runner, command[command_start:], label))
+            label = None
 
     xml_timestamp = junit_timestamp() if xml_path is not None else None
     start_session()
     results = []
-    for runner, command in commands:
-        _, result = run(command, runner, json_output=json_output, xml_output=xml_path is not None)
+    for runner, command, label in commands:
+        _, result = run(
+            command,
+            runner,
+            label=label,
+            json_output=json_output,
+            xml_output=xml_path is not None,
+        )
         if result is not None:
             results.append(result)
     status = stop_session(json_output=json_output, commands=results if json_output else None)
@@ -437,6 +455,7 @@ def run(
     command: Sequence[str],
     runner: Sequence[str] = DEFAULT_RUNNER,
     *,
+    label: str | None = None,
     json_output: bool = False,
     xml_output: bool = False,
 ) -> tuple[int, dict[str, object] | None]:
@@ -485,7 +504,8 @@ def run(
         else None
     )
     if not json_output:
-        print(f"{colorize_status(status)} {' '.join(command)} ({elapsed:.2f}s)")
+        name = f"{label} check" if label else " ".join(command)
+        print(f"{colorize_status(status)} {name} ({elapsed:.2f}s)")
     update_session(returncode)
     return returncode, result
 

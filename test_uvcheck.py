@@ -230,8 +230,9 @@ class UvcheckTest(unittest.TestCase):
     def test_no_arguments_runs_configured_commands(self) -> None:
         self.config_file.write_text(
             "#!/bin/bash\n"
-            "# Keep running after a failure\n"
+            "# Failed command\n"
             "uv run python -c 'raise SystemExit(3)'\n"
+            "# Formatting\n"
             "uv run python -c 'print(\"configured check\")'\n",
             encoding="utf-8",
         )
@@ -241,6 +242,8 @@ class UvcheckTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 1)
         self.assertIn("configured check", completed.stdout)
         self.assertIn("+ uv run python -c", completed.stdout)
+        self.assertRegex(completed.stdout, r"FAIL Failed command check \(\d+\.\d{2}s\)")
+        self.assertRegex(completed.stdout, r"PASS Formatting check \(\d+\.\d{2}s\)")
         self.assertRegex(completed.stdout, r"FAIL \(1 PASS, 1 FAIL\) in \d+\.\d{2}s")
         self.assertFalse(self.state_file.exists())
 
@@ -255,6 +258,7 @@ class UvcheckTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0)
         self.assertIn("+ uv run python -c", completed.stdout)
         self.assertIn("shorthand configured check", completed.stdout)
+        self.assertRegex(completed.stdout, r"PASS python -c .* \(\d+\.\d{2}s\)")
 
     def test_no_arguments_runs_uvx_and_uv_tool_commands(self) -> None:
         self.config_file.write_text(

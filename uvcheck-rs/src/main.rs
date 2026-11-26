@@ -36,7 +36,7 @@ struct State {
     failed: u64,
 }
 
-type ConfiguredCommand = (Vec<String>, Vec<String>);
+type ConfiguredCommand = (Vec<String>, Vec<String>, Option<String>);
 
 fn split_runner(command: &[String]) -> Option<(&'static [&'static str], usize)> {
     const RUNNERS: &[&[&str]] = &[&["uv", "run"], &["uvx"], &["uv", "tool", "run"]];
@@ -260,8 +260,20 @@ fn configured_commands_from(path: &std::path::Path) -> io::Result<Vec<Configured
         }
     })?;
     let mut commands = Vec::new();
+    let mut label: Option<String> = None;
     for (index, line) in contents.lines().enumerate() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            label = None;
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            let comment = trimmed[1..].trim();
+            label = if comment.is_empty() || trimmed.starts_with("#!") {
+                None
+            } else {
+                Some(comment.to_string())
+            };
             continue;
         }
         let command = shlex::split(line).ok_or_else(|| {
@@ -284,28 +296,42 @@ fn configured_commands_from(path: &std::path::Path) -> io::Result<Vec<Configured
             commands.push((
                 runner.iter().map(|part| part.to_string()).collect(),
                 command[runner_length..].to_vec(),
+                label.take(),
             ));
         } else {
-            commands.push((vec!["uv".to_string(), "run".to_string()], command));
+            commands.push((
+                vec!["uv".to_string(), "run".to_string()],
+                command,
+                label.take(),
+            ));
         }
     }
     Ok(commands)
 }
 
-fn default_commands() -> Vec<Vec<String>> {
+fn default_commands() -> Vec<(Vec<String>, Option<String>)> {
     vec![
-        vec![
-            "ruff".to_string(),
-            "format".to_string(),
-            "--check".to_string(),
-        ],
-        vec!["ruff".to_string(), "check".to_string()],
-        vec![
-            "python".to_string(),
-            "-m".to_string(),
-            "unittest".to_string(),
-            "-b".to_string(),
-        ],
+        (
+            vec![
+                "ruff".to_string(),
+                "format".to_string(),
+                "--check".to_string(),
+            ],
+            Some("Formatting".to_string()),
+        ),
+        (
+            vec!["ruff".to_string(), "check".to_string()],
+            Some("Linting".to_string()),
+        ),
+        (
+            vec![
+                "python".to_string(),
+                "-m".to_string(),
+                "unittest".to_string(),
+                "-b".to_string(),
+            ],
+            Some("Unit Testing".to_string()),
+        ),
     ]
 }
 
@@ -346,8 +372,20 @@ fn configured_commands() -> io::Result<Vec<ConfiguredCommand>> {
     match fs::read_to_string(&path) {
         Ok(contents) => {
             let mut commands = Vec::new();
+            let mut label = None;
             for (index, line) in contents.lines().enumerate() {
-                if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    label = None;
+                    continue;
+                }
+                if trimmed.starts_with('#') {
+                    let comment = trimmed[1..].trim();
+                    label = if comment.is_empty() || trimmed.starts_with("#!") {
+                        None
+                    } else {
+                        Some(comment.to_string())
+                    };
                     continue;
                 }
                 let command = shlex::split(line).ok_or_else(|| {
@@ -370,9 +408,14 @@ fn configured_commands() -> io::Result<Vec<ConfiguredCommand>> {
                     commands.push((
                         runner.iter().map(|part| part.to_string()).collect(),
                         command[runner_length..].to_vec(),
+                        label.take(),
                     ));
                 } else {
-                    commands.push((vec!["uv".to_string(), "run".to_string()], command));
+                    commands.push((
+                        vec!["uv".to_string(), "run".to_string()],
+                        command,
+                        label.take(),
+                    ));
                 }
             }
             Ok(commands)
@@ -380,7 +423,9 @@ fn configured_commands() -> io::Result<Vec<ConfiguredCommand>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound && !explicit_config => {
             Ok(default_commands()
                 .into_iter()
-                .map(|command| (vec!["uv".to_string(), "run".to_string()], command))
+                .map(|(command, label)| {
+                    (vec!["uv".to_string(), "run".to_string()], command, label)
+                })
                 .collect())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
@@ -417,6 +462,13 @@ fn display_command(command: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn status_name(command: &[String], label: Option<&str>) -> String {
+    label.map_or_else(
+        || display_command(command),
+        |label| format!("{label} check"),
+    )
 }
 
 enum ProgressState {
@@ -540,7 +592,7 @@ fn test_result(stdout: &[u8], stderr: &[u8], progress_started: bool, success: bo
     }
 }
 
-fn run(runner: &[String], command: &[String]) -> io::Result<i32> {
+fn run(runner: &[String], command: &[String], label: Option<&str>) -> io::Result<i32> {
     println!("+ {} {}", display_command(runner), display_command(command));
     let started = Instant::now();
     let unittest = is_unittest(command);
@@ -570,7 +622,7 @@ fn run(runner: &[String], command: &[String]) -> io::Result<i32> {
         println!(
             "{} {} ({:.2}s)",
             colorize_status(result),
-            display_command(command),
+            status_name(command, label),
             started.elapsed().as_secs_f64()
         );
         let returncode = status.code().unwrap_or(1);
@@ -584,7 +636,7 @@ fn run(runner: &[String], command: &[String]) -> io::Result<i32> {
     println!(
         "{} {} ({:.2}s)",
         colorize_status(result),
-        display_command(command),
+        status_name(command, label),
         started.elapsed().as_secs_f64()
     );
     let returncode = status.code().unwrap_or(1);
@@ -721,7 +773,12 @@ fn junit_xml_report(results: &[Value], timestamp: &str) -> io::Result<Vec<u8>> {
     Ok(writer.into_inner())
 }
 
-fn print_xml_command(runner: &[String], command: &[String], result: &Value) {
+fn print_xml_command(
+    runner: &[String],
+    command: &[String],
+    label: Option<&str>,
+    result: &Value,
+) {
     println!("+ {} {}", display_command(runner), display_command(command));
     if let Some(stdout) = result["stdout"].as_str() {
         print!("{stdout}");
@@ -734,7 +791,7 @@ fn print_xml_command(runner: &[String], command: &[String], result: &Value) {
     println!(
         "{} {} ({duration:.2}s)",
         colorize_status(status),
-        display_command(command)
+        status_name(command, label)
     );
 }
 
@@ -749,7 +806,7 @@ fn run_xml(
     if json_output {
         println!("{result}");
     } else {
-        print_xml_command(runner, command, &result);
+        print_xml_command(runner, command, None, &result);
     }
     fs::write(path, junit_xml_report(&[result], &timestamp)?)?;
     Ok(returncode)
@@ -758,8 +815,8 @@ fn run_xml(
 fn run_all() -> io::Result<i32> {
     let commands = configured_commands()?;
     start_session()?;
-    for (runner, command) in commands {
-        run(&runner, &command)?;
+    for (runner, command, label) in commands {
+        run(&runner, &command, label.as_deref())?;
     }
     stop_session()
 }
@@ -768,7 +825,7 @@ fn run_all_json() -> io::Result<i32> {
     let commands = configured_commands()?;
     start_session()?;
     let mut results = Vec::new();
-    for (runner, command) in commands {
+    for (runner, command, _) in commands {
         let (_, result) = run_json(&runner, &command)?;
         results.push(result);
     }
@@ -780,10 +837,10 @@ fn run_all_xml(path: &Path, json_output: bool) -> io::Result<i32> {
     let commands = configured_commands()?;
     start_session()?;
     let mut results = Vec::new();
-    for (runner, command) in commands {
+    for (runner, command, label) in commands {
         let (_, result) = run_json(&runner, &command)?;
         if !json_output {
-            print_xml_command(&runner, &command, &result);
+            print_xml_command(&runner, &command, label.as_deref(), &result);
         }
         results.push(result);
     }
@@ -856,7 +913,7 @@ fn main() -> ExitCode {
         }
         command => {
             let (runner, command) = cli_command(command);
-            run(&runner, &command)
+            run(&runner, &command, None)
         }
     };
 
@@ -943,11 +1000,13 @@ mod tests {
                         "ruff".to_string(),
                         "format".to_string(),
                         "--check".to_string()
-                    ]
+                    ],
+                    Some("Formatting".to_string())
                 ),
                 (
                     vec!["uv".to_string(), "run".to_string()],
-                    vec!["ruff".to_string(), "check".to_string()]
+                    vec!["ruff".to_string(), "check".to_string()],
+                    Some("Linting".to_string())
                 ),
                 (
                     vec!["uv".to_string(), "run".to_string()],
@@ -956,7 +1015,8 @@ mod tests {
                         "-m".to_string(),
                         "unittest".to_string(),
                         "-b".to_string()
-                    ]
+                    ],
+                    Some("Unit Testing".to_string())
                 ),
             ]
         );
@@ -982,7 +1042,7 @@ mod tests {
         ));
         std::fs::write(
             &path,
-            "# comment\nuv run ruff check\nuvx black .\nuv tool run mypy src\n",
+            "# comment\nuv run ruff check\n# Formatter\nuvx black .\nuv tool run mypy src\n",
         )
         .unwrap();
 
@@ -992,21 +1052,24 @@ mod tests {
             commands[0],
             (
                 vec!["uv".to_string(), "run".to_string()],
-                vec!["ruff".to_string(), "check".to_string()]
+                vec!["ruff".to_string(), "check".to_string()],
+                Some("comment".to_string())
             )
         );
         assert_eq!(
             commands[1],
             (
                 vec!["uvx".to_string()],
-                vec!["black".to_string(), ".".to_string()]
+                vec!["black".to_string(), ".".to_string()],
+                Some("Formatter".to_string())
             )
         );
         assert_eq!(
             commands[2],
             (
                 vec!["uv".to_string(), "tool".to_string(), "run".to_string()],
-                vec!["mypy".to_string(), "src".to_string()]
+                vec!["mypy".to_string(), "src".to_string()],
+                None
             )
         );
 

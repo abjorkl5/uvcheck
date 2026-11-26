@@ -58,8 +58,9 @@ fn no_arguments_runs_configured_commands() {
     fs::write(
         &config_file,
         "#!/bin/bash\n\
-         # Keep running after a failure\n\
+         # Failed command\n\
          uv run python -c 'raise SystemExit(3)'\n\
+         # Formatting\n\
          uv run python -c 'print(\"configured check\")'\n",
     )
     .expect("failed to write test configuration");
@@ -68,6 +69,8 @@ fn no_arguments_runs_configured_commands() {
     let stdout = String::from_utf8_lossy(&completed.stdout);
     assert_eq!(completed.status.code(), Some(1));
     assert!(stdout.contains("configured check"));
+    assert!(stdout.contains("FAIL Failed command check ("));
+    assert!(stdout.contains("PASS Formatting check ("));
     assert!(stdout.contains("FAIL (1 PASS, 1 FAIL)"));
     assert!(!state_file.exists());
 
@@ -89,6 +92,7 @@ fn no_arguments_runs_shorthand_configured_commands_through_uv_run() {
     assert!(completed.status.success());
     assert!(stdout.contains("+ uv run python -c"));
     assert!(stdout.contains("shorthand configured check"));
+    assert!(stdout.contains("PASS python -c"));
 
     fs::remove_file(config_file).expect("failed to remove test configuration");
 }
