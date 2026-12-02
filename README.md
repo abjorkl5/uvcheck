@@ -254,6 +254,39 @@ UTC in ISO-8601 format. The XML report uses two-space indentation and a UTF-8
 declaration. JSON is emitted on stdout, and the command's exit status remains
 unchanged.
 
+## Appearance
+
+The checks in the repo (`.uvcheck`):
+
+```shell
+# Formatting
+uv run ruff format --check
+# Linting
+uv run ruff check
+# Typing
+uvx ty check
+# Unit Testing
+uv run python -m unittest -b
+# Markdown
+uvx mdlint check
+```
+
+### Before
+
+Running the checks with `bash -ex`:
+
+![shcheck example](./assets/example-shcheck.png)
+
+Uneven number of lines, and colors.
+
+### After
+
+Running the checks with `uvcheck`:
+
+![uvcheck example](./assets/example-uvcheck.png)
+
+Summary, even lines and colors.
+
 ## Behavior
 
 - Normally prints the command before running it; quiet mode prints the command
