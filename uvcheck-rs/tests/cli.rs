@@ -3,7 +3,7 @@ use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temporary_path(name: &str) -> PathBuf {
@@ -349,7 +349,7 @@ fn json_failed_command_preserves_exit_code() {
 }
 
 #[test]
-fn quiet_success_prints_only_pass_status() {
+fn quiet_success_replaces_pending_status() {
     let state_file = temporary_path("state");
     let config_file = temporary_path("config");
 
@@ -366,11 +366,57 @@ fn quiet_success_prints_only_pass_status() {
     let stdout = String::from_utf8_lossy(&completed.stdout);
 
     assert!(completed.status.success());
-    assert!(stdout.starts_with("PASS python -c "));
+    assert!(stdout.starts_with("TODO python -c "));
+    assert!(stdout.contains("\rPASS python -c "));
     assert!(stdout.ends_with("s)\n"));
     assert!(!stdout.contains("+ uv run"));
     assert!(!stdout.contains("hidden stdout"));
     assert!(completed.stderr.is_empty());
+}
+
+#[test]
+fn quiet_progress_is_flushed_before_check_finishes() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    let code = "import time; time.sleep(1)";
+    let pending = format!("TODO python -c '{code}'");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .args(["-q", "python", "-c", code])
+        .env("UVCHECK_STATE_FILE", state_file)
+        .env("UVCHECK_CONFIG_FILE", config_file)
+        .env_remove("UVCHECK_QUIET")
+        .env_remove("UVCHECK_PROGRESS")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = vec![0; pending.len()];
+    stdout.read_exact(&mut first).unwrap();
+    let still_running = child.try_wait().unwrap().is_none();
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    let result = child.wait_with_output().unwrap();
+
+    assert_eq!(first, pending.as_bytes());
+    assert!(still_running);
+    assert!(result.status.success());
+    assert!(rest.starts_with("\rPASS python -c "));
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn quiet_json_has_no_progress_output() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    let result = run_uvcheck(
+        &state_file,
+        &config_file,
+        &["-q", "--json", "python", "-c", "pass"],
+    );
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["status"], "PASS");
 }
 
 #[test]
@@ -409,10 +455,52 @@ fn quiet_failure_prints_command_and_output() {
     let stdout = String::from_utf8_lossy(&completed.stdout);
 
     assert_eq!(completed.status.code(), Some(4));
+    assert!(stdout.starts_with("TODO python -c "));
+    assert!(stdout.contains("\r+ uv run python -c"));
     assert!(stdout.contains("+ uv run python -c"));
     assert!(stdout.contains("failure stdout"));
     assert!(String::from_utf8_lossy(&completed.stderr).contains("failure stderr"));
     assert!(stdout.contains("FAIL python -c "));
+}
+
+#[test]
+fn quiet_terminal_clears_pending_before_failure_output() {
+    let state_file = temporary_path("state");
+    let config_file = temporary_path("config");
+    fs::write(&config_file, "# Broken\npython -c 'raise SystemExit(4)'\n").unwrap();
+    let (mut master, mut slave) = (-1, -1);
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        },
+        0
+    );
+    let mut master = unsafe { fs::File::from_raw_fd(master) };
+    let slave = unsafe { fs::File::from_raw_fd(slave) };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uvcheck"))
+        .arg("-q")
+        .env("UVCHECK_STATE_FILE", &state_file)
+        .env("UVCHECK_CONFIG_FILE", &config_file)
+        .env("TERM", "xterm")
+        .env_remove("UVCHECK_PROGRESS")
+        .stdout(slave)
+        .spawn()
+        .unwrap();
+    let mut output = Vec::new();
+    if let Err(error) = master.read_to_end(&mut output) {
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("TODO Broken check\r\u{1b}[2K+ uv run"));
+    assert!(output.contains("FAIL"));
+    fs::remove_file(config_file).unwrap();
 }
 
 #[test]
@@ -429,7 +517,7 @@ fn quiet_configured_success_hides_output_but_keeps_session_summary() {
     let stdout = String::from_utf8_lossy(&completed.stdout);
 
     assert!(completed.status.success());
-    assert!(stdout.starts_with("PASS Formatting check ("));
+    assert!(stdout.starts_with("TODO Formatting check\rPASS Formatting check ("));
     assert!(stdout.contains("s)\n\nPASS (1 PASS, 0 FAIL) in "));
     assert!(!stdout.contains("hidden configured output"));
 

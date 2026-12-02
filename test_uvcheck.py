@@ -82,7 +82,7 @@ class UvcheckTest(unittest.TestCase):
         self.assertEqual(report["status"], "FAIL")
         self.assertEqual(report["exit_code"], 3)
 
-    def test_quiet_success_prints_only_pass_status(self) -> None:
+    def test_quiet_success_replaces_pending_status(self) -> None:
         result = self.run_uvcheck(
             "-q",
             "python",
@@ -91,10 +91,34 @@ class UvcheckTest(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 0)
-        self.assertRegex(result.stdout, r"^PASS python -c .* \(\d+\.\d{2}s\)\n$")
+        self.assertRegex(result.stdout, r"^TODO python -c .*\nPASS python -c .* \(\d+\.\d{2}s\)\n$")
         self.assertEqual(result.stderr, "")
         self.assertNotIn("+ uv run", result.stdout)
         self.assertNotIn("hidden stdout", result.stdout)
+
+    def test_quiet_progress_is_flushed_before_check_finishes(self) -> None:
+        command = ["python", "-c", "import time; time.sleep(1)"]
+        pending = f"TODO {' '.join(command)}".encode()
+        process = subprocess.Popen(
+            [UVCHECK, "-q", *command],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.environment,
+        )
+        try:
+            assert process.stdout is not None
+            self.assertEqual(process.stdout.read(len(pending)), pending)
+            self.assertIsNone(process.poll())
+        finally:
+            stdout, stderr = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0)
+        self.assertRegex(stdout, rb"^\rPASS python -c .* \(\d+\.\d{2}s\)\n$")
+        self.assertEqual(stderr, b"")
+
+    def test_quiet_json_has_no_progress_output(self) -> None:
+        result = self.run_uvcheck("-q", "--json", "python", "-c", "pass")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["status"], "PASS")
 
     def test_quiet_x_prints_command_but_keeps_output_hidden(self) -> None:
         result = self.run_uvcheck(
@@ -119,10 +143,40 @@ class UvcheckTest(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 4)
+        self.assertIn("TODO python -c", result.stdout)
         self.assertIn("+ uv run python -c", result.stdout)
         self.assertIn("failure stdout", result.stdout)
         self.assertIn("failure stderr", result.stderr)
         self.assertRegex(result.stdout, r"FAIL python -c .* \(\d+\.\d{2}s\)")
+
+    def test_quiet_terminal_clears_pending_before_failure_output(self) -> None:
+        self.config_file.write_text("# Broken\npython -c 'raise SystemExit(4)'\n", encoding="utf-8")
+        self.environment["TERM"] = "xterm"
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen([UVCHECK, "-q"], stdout=slave, stderr=subprocess.PIPE, env=self.environment)
+            os.close(slave)
+            slave = -1
+            chunks = []
+            while True:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            _, stderr = process.communicate()
+        finally:
+            os.close(master)
+            if slave != -1:
+                os.close(slave)
+        output = b"".join(chunks)
+        self.assertEqual(process.returncode, 1, stderr)
+        self.assertIn(b"TODO Broken check\r\x1b[2K+ uv run", output)
+        self.assertIn(b"FAIL", output)
 
     def test_progress_configured_reports_failures_and_continues(self) -> None:
         self.config_file.write_text(
@@ -403,7 +457,7 @@ class UvcheckTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0)
         self.assertRegex(
             completed.stdout,
-            r"^PASS Formatting check \(\d+\.\d{2}s\)\n\nPASS \(1 PASS, 0 FAIL\) in \d+\.\d{2}s\n$",
+            r"^TODO Formatting check\nPASS Formatting check \(\d+\.\d{2}s\)\n\nPASS \(1 PASS, 0 FAIL\) in \d+\.\d{2}s\n$",
         )
         self.assertNotIn("hidden configured output", completed.stdout)
 

@@ -256,13 +256,15 @@ unchanged.
 
 ## Behavior
 
-- Normally prints the command before running it; quiet mode prints it only on
-  failure.
-- `--quiet` (or `-q`) hides commands and their output on success, printing only
-  the `PASS` status line. Configured runs still print their final summary after
-  a blank line. On failure it prints the command, output, and `FAIL` status as
-  usual. This option applies to human-readable runs; `--json` keeps its JSON
-  report behavior.
+- Normally prints the command before running it; quiet mode prints the command
+  only on failure.
+- `--quiet` (or `-q`) hides commands and their output on success. It shows
+  `TODO` and the check name while each check runs, then overwrites that line
+  with its `PASS` status using a carriage return. Configured runs still print
+  their final summary after a blank line. On failure it clears the pending
+  status on a terminal and prints the command, output, and `FAIL` status as
+  usual. Redirected output contains the pending status. This option applies to
+  human-readable runs; `--json` keeps its JSON report behavior.
 - `-x` prints the command even when quiet mode is enabled. Successful command
   output remains hidden.
 - `--progress` shows a bar with solid blocks and the currently running check. The bar is green

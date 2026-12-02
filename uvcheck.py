@@ -494,6 +494,13 @@ def clear_progress_line() -> None:
         print()
 
 
+def clear_quiet_line(name: str) -> None:
+    if sys.stdout.isatty() and os.environ.get("TERM") != "dumb":
+        print("\r\033[2K", end="", flush=True)
+    else:
+        print(f"\r{' ' * (5 + len(name))}\r", end="", flush=True)
+
+
 def print_test_summary(stdout: str | None, stderr: str | None, returncode: int, is_pytest: bool) -> None:
     output = f"{stdout}\n{stderr}"
     if is_pytest:
@@ -532,11 +539,22 @@ def run(
     is_tracked = is_unittest or is_pytest
     progress_started = False
     environment = os.environ | {"NO_COLOR": "1"}
+    name = f"{label} check" if label else " ".join(command)
+    quiet_progress = quiet and not json_output and not xml_output
     if not json_output and (not quiet or show_command):
         print(f"+ {shlex.join(runner)} {shlex.join(command)}", flush=True)
+    if quiet_progress:
+        print(f"TODO {name}", end="", flush=True)
 
     if json_output or xml_output or quiet:
-        completed = subprocess.run([*runner, *command], check=False, capture_output=True, text=True, env=environment)
+        try:
+            completed = subprocess.run(
+                [*runner, *command], check=False, capture_output=True, text=True, env=environment
+            )
+        except OSError:
+            if quiet_progress:
+                clear_quiet_line(name)
+            raise
         stdout, stderr, returncode = completed.stdout, completed.stderr, completed.returncode
     elif is_tracked:
         progress_stream = "stderr" if is_unittest else "stdout"
@@ -549,6 +567,8 @@ def run(
     status: Status = "PASS" if returncode == 0 else "FAIL"
 
     if quiet and not json_output and returncode != 0:
+        if quiet_progress:
+            clear_quiet_line(name)
         if not show_command:
             print(f"+ {shlex.join(runner)} {shlex.join(command)}")
         if is_tracked:
@@ -581,8 +601,8 @@ def run(
         else None
     )
     if not json_output:
-        name = f"{label} check" if label else " ".join(command)
-        print(f"{colorize_status(status)} {name} ({elapsed:.2f}s)")
+        prefix = "\r" if quiet_progress and returncode == 0 else ""
+        print(f"{prefix}{colorize_status(status)} {name} ({elapsed:.2f}s)")
     update_session(returncode)
     return returncode, result
 

@@ -602,6 +602,15 @@ fn test_result(stdout: &[u8], stderr: &[u8], progress_started: bool, success: bo
     }
 }
 
+fn clear_quiet_line(name: &str) -> io::Result<()> {
+    if stdout_is_tty() && !env::var("TERM").is_ok_and(|term| term == "dumb") {
+        print!("\r\u{1b}[2K");
+    } else {
+        print!("\r{}\r", " ".repeat(5 + name.chars().count()));
+    }
+    io::stdout().flush()
+}
+
 fn run(
     runner: &[String],
     command: &[String],
@@ -622,9 +631,19 @@ fn run(
         if show_command {
             println!("+ {} {}", display_command(runner), display_command(command));
         }
-        let output = process.output()?;
+        let name = status_name(command, label);
+        print!("TODO {name}");
+        io::stdout().flush()?;
+        let output = match process.output() {
+            Ok(output) => output,
+            Err(error) => {
+                clear_quiet_line(&name)?;
+                return Err(error);
+            }
+        };
         let returncode = output.status.code().unwrap_or(1);
         if returncode != 0 {
+            clear_quiet_line(&name)?;
             if !show_command {
                 println!("+ {} {}", display_command(runner), display_command(command));
             }
@@ -637,9 +656,10 @@ fn run(
         }
         let result = if returncode == 0 { "PASS" } else { "FAIL" };
         println!(
-            "{} {} ({:.2}s)",
+            "{}{} {} ({:.2}s)",
+            if returncode == 0 { "\r" } else { "" },
             colorize_status(result),
-            status_name(command, label),
+            name,
             started.elapsed().as_secs_f64()
         );
         update_session(returncode)?;
